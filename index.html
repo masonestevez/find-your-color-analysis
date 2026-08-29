@@ -1,0 +1,816 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Find your colors</title>
+<meta name="description" content="Upload a photo, tap three spots, get your color season." />
+<script src="https://cdn.tailwindcss.com"></script>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@7/babel.min.js"></script>
+<style>html,body,#root{height:100%;margin:0;background:#EDEDEB;}</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+const { useState, useRef, useCallback, useMemo } = React;
+
+/* ---------------------------------------------------------------
+   Color math
+--------------------------------------------------------------- */
+
+function srgbToLab(r, g, b) {
+  const lin = (v) => {
+    v /= 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const R = lin(r), G = lin(g), B = lin(b);
+  const X = R * 0.4124564 + G * 0.3575761 + B * 0.1804375;
+  const Y = R * 0.2126729 + G * 0.7151522 + B * 0.072175;
+  const Z = R * 0.0193339 + G * 0.119192 + B * 0.9503041;
+  const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const fx = f(X / 0.95047), fy = f(Y / 1.0), fz = f(Z / 1.08883);
+  return { L: 116 * fy - 16, a: 500 * (fx - fy), b: 200 * (fy - fz) };
+}
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const hueAngle = (lab) => {
+  let h = (Math.atan2(lab.b, lab.a) * 180) / Math.PI;
+  if (h < 0) h += 360;
+  return h;
+};
+const toHex = ({ r, g, b }) =>
+  "#" + [r, g, b].map((v) => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, "0")).join("");
+
+/* ---------------------------------------------------------------
+   Season data
+--------------------------------------------------------------- */
+
+const SEASONS = {
+  "Bright Winter": {
+    plain: "Cool and vivid. Saturated color and sharp contrast suit you.",
+    axes: ["Cool", "Medium to deep", "Vivid"],
+    metals: "Silver, platinum, white gold",
+    search: ["bright winter", "clear winter", "cool jewel tones", "winter color palette"],
+    neighbors: ["True Winter", "Bright Spring"],
+    colors: [
+      { n: "Fuchsia", h: "#D62598" }, { n: "True red", h: "#E00034" },
+      { n: "Cobalt blue", h: "#0047AB" }, { n: "Emerald", h: "#00A170" },
+      { n: "Hot turquoise", h: "#00B2CA" }, { n: "Royal purple", h: "#5B2C87" },
+      { n: "Sapphire", h: "#0F52BA" }, { n: "Icy pink", h: "#F5D5E0" },
+      { n: "Icy lemon", h: "#F7F2A0" }, { n: "Cherry", h: "#C8102E" },
+    ],
+    neutrals: [
+      { n: "Black", h: "#0B0B0B" }, { n: "Pure white", h: "#FFFFFF" },
+      { n: "Charcoal", h: "#36454F" }, { n: "Navy", h: "#1B2A4A" },
+    ],
+    avoid: [
+      { n: "Camel", h: "#B48A5A" }, { n: "Olive", h: "#6B7A3A" },
+      { n: "Dusty rose", h: "#C39AA0" }, { n: "Cream", h: "#F3E7CE" },
+    ],
+  },
+  "True Winter": {
+    plain: "Cool and strong. Clean, icy, saturated color reads best on you.",
+    axes: ["Cool", "Medium to deep", "Clear"],
+    metals: "Silver, platinum, white gold",
+    search: ["cool winter", "true winter", "cool tones", "winter color palette"],
+    neighbors: ["Bright Winter", "Deep Winter"],
+    colors: [
+      { n: "True red", h: "#C8102E" }, { n: "Magenta", h: "#C6007E" },
+      { n: "Pine green", h: "#00594F" }, { n: "Blue violet", h: "#4B3F8F" },
+      { n: "Icy blue", h: "#C9DCEB" }, { n: "Burgundy", h: "#6E1B32" },
+      { n: "Cool fuchsia", h: "#B5197D" }, { n: "Royal blue", h: "#0F52BA" },
+      { n: "Ice pink", h: "#EFD8E2" }, { n: "Emerald", h: "#046A38" },
+    ],
+    neutrals: [
+      { n: "Black", h: "#0B0B0B" }, { n: "Pure white", h: "#FFFFFF" },
+      { n: "Navy", h: "#1B2A4A" }, { n: "Ice grey", h: "#D6D9DC" },
+    ],
+    avoid: [
+      { n: "Orange", h: "#E1701A" }, { n: "Mustard", h: "#D6A21A" },
+      { n: "Peach", h: "#FBC7A4" }, { n: "Warm beige", h: "#D8C3A5" },
+    ],
+  },
+  "Deep Winter": {
+    plain: "Cool and dark. Deep, rich color with real contrast suits you.",
+    axes: ["Cool", "Deep", "Rich"],
+    metals: "Silver, gunmetal, white gold",
+    search: ["deep winter", "dark winter", "cool tones", "jewel tones"],
+    neighbors: ["True Winter", "Deep Autumn"],
+    colors: [
+      { n: "Deep burgundy", h: "#5C1A2E" }, { n: "Forest green", h: "#0B3D2E" },
+      { n: "True red", h: "#B41C2E" }, { n: "Emerald", h: "#046A38" },
+      { n: "Royal purple", h: "#4A2377" }, { n: "Deep teal", h: "#12454E" },
+      { n: "Deep plum", h: "#3D1C3E" }, { n: "Sapphire", h: "#12417A" },
+      { n: "Ice pink", h: "#EBD3DC" }, { n: "Hot pink", h: "#C22A72" },
+    ],
+    neutrals: [
+      { n: "Black", h: "#0B0B0B" }, { n: "Charcoal", h: "#333940" },
+      { n: "Navy", h: "#16233C" }, { n: "Pure white", h: "#FFFFFF" },
+    ],
+    avoid: [
+      { n: "Pastel pink", h: "#F5C9D6" }, { n: "Butter yellow", h: "#F7E08A" },
+      { n: "Light grey", h: "#CDD3D8" }, { n: "Peach", h: "#FBC7A4" },
+    ],
+  },
+  "Deep Autumn": {
+    plain: "Warm and dark. Rich, earthy, spiced color suits you.",
+    axes: ["Warm", "Deep", "Rich"],
+    metals: "Gold, bronze, antique brass",
+    search: ["deep autumn", "dark autumn", "warm tones", "earth tones"],
+    neighbors: ["True Autumn", "Deep Winter"],
+    colors: [
+      { n: "Terracotta", h: "#A5502F" }, { n: "Forest green", h: "#2C4A32" },
+      { n: "Mustard", h: "#C79A2B" }, { n: "Brick red", h: "#8C2F1E" },
+      { n: "Aubergine", h: "#4B2A3E" }, { n: "Deep teal", h: "#0E4B4F" },
+      { n: "Bronze", h: "#86612A" }, { n: "Deep olive", h: "#4A4A2A" },
+      { n: "Rust", h: "#8A3324" }, { n: "Tomato", h: "#B33A24" },
+    ],
+    neutrals: [
+      { n: "Dark chocolate", h: "#3B2314" }, { n: "Camel", h: "#A97C50" },
+      { n: "Cream", h: "#F1E6D0" }, { n: "Espresso", h: "#2A1B12" },
+    ],
+    avoid: [
+      { n: "Icy pink", h: "#F5D5E0" }, { n: "Pastel blue", h: "#BBD3E4" },
+      { n: "Cool grey", h: "#9AA3AB" }, { n: "Fuchsia", h: "#D62598" },
+    ],
+  },
+  "True Autumn": {
+    plain: "Warm and golden. Spiced, sun-baked color suits you.",
+    axes: ["Warm", "Medium", "Rich"],
+    metals: "Gold, copper, bronze",
+    search: ["warm autumn", "true autumn", "earth tones", "autumn color palette"],
+    neighbors: ["Deep Autumn", "Soft Autumn"],
+    colors: [
+      { n: "Pumpkin", h: "#D2601A" }, { n: "Olive green", h: "#6B7A3A" },
+      { n: "Rust", h: "#9C3D1E" }, { n: "Mustard", h: "#D6A21A" },
+      { n: "Teal", h: "#1F6F6B" }, { n: "Moss green", h: "#4E5B2B" },
+      { n: "Terracotta", h: "#C4643B" }, { n: "Brick red", h: "#A63A24" },
+      { n: "Marigold", h: "#E09A2B" }, { n: "Forest green", h: "#33512F" },
+    ],
+    neutrals: [
+      { n: "Camel", h: "#B48A5A" }, { n: "Chocolate", h: "#5A3A22" },
+      { n: "Warm ivory", h: "#EFE2C8" }, { n: "Khaki", h: "#9A8B62" },
+    ],
+    avoid: [
+      { n: "Icy blue", h: "#C9DCEB" }, { n: "Black", h: "#0B0B0B" },
+      { n: "Hot pink", h: "#E5308E" }, { n: "Pure white", h: "#FFFFFF" },
+    ],
+  },
+  "Soft Autumn": {
+    plain: "Warm and gentle. Softened, dusty, earthy color suits you.",
+    axes: ["Warm", "Medium", "Muted"],
+    metals: "Brushed gold, rose gold",
+    search: ["soft autumn", "muted warm tones", "earth tones", "soft autumn palette"],
+    neighbors: ["True Autumn", "Soft Summer"],
+    colors: [
+      { n: "Sage green", h: "#A3AE8E" }, { n: "Salmon", h: "#D99C7E" },
+      { n: "Dusty teal", h: "#6E8F8A" }, { n: "Muted olive", h: "#7E8558" },
+      { n: "Rosewood", h: "#9B6A63" }, { n: "Soft coral", h: "#D98F79" },
+      { n: "Soft gold", h: "#C9A96A" }, { n: "Muted terracotta", h: "#B87A5C" },
+      { n: "Dusty aqua", h: "#8FAFA8" }, { n: "Soft brick", h: "#A9614F" },
+    ],
+    neutrals: [
+      { n: "Oatmeal", h: "#E4D7C2" }, { n: "Warm taupe", h: "#A9927D" },
+      { n: "Mushroom", h: "#B5A99A" }, { n: "Cocoa", h: "#6E5748" },
+    ],
+    avoid: [
+      { n: "Black", h: "#0B0B0B" }, { n: "Neon pink", h: "#FF3D9E" },
+      { n: "Cobalt blue", h: "#0047AB" }, { n: "Pure white", h: "#FFFFFF" },
+    ],
+  },
+  "Soft Summer": {
+    plain: "Cool and gentle. Dusty, greyed, low-key color suits you.",
+    axes: ["Cool", "Medium", "Muted"],
+    metals: "Brushed silver, pewter",
+    search: ["soft summer", "muted cool tones", "dusty colors", "soft summer palette"],
+    neighbors: ["True Summer", "Soft Autumn"],
+    colors: [
+      { n: "Dusty rose", h: "#C39AA0" }, { n: "Slate blue", h: "#6E7F94" },
+      { n: "Mauve", h: "#9C8AA5" }, { n: "Sage", h: "#9EAA9B" },
+      { n: "Powder blue", h: "#B9C9D6" }, { n: "Muted teal", h: "#5F8A87" },
+      { n: "Plum", h: "#6E4A62" }, { n: "Soft burgundy", h: "#7B3F4E" },
+      { n: "Dusty lavender", h: "#A99BB8" }, { n: "Muted raspberry", h: "#9E5C6E" },
+    ],
+    neutrals: [
+      { n: "Pewter grey", h: "#8E9299" }, { n: "Rose beige", h: "#D3B7AC" },
+      { n: "Cocoa", h: "#8C7A70" }, { n: "Soft white", h: "#F0EEE9" },
+    ],
+    avoid: [
+      { n: "Orange", h: "#E1701A" }, { n: "Black", h: "#0B0B0B" },
+      { n: "Neon yellow", h: "#E8F723" }, { n: "Bright turquoise", h: "#00C1D4" },
+    ],
+  },
+  "True Summer": {
+    plain: "Cool and calm. Soft blue-based color suits you.",
+    axes: ["Cool", "Medium", "Soft"],
+    metals: "Silver, white gold",
+    search: ["cool summer", "true summer", "cool tones", "summer color palette"],
+    neighbors: ["Light Summer", "Soft Summer"],
+    colors: [
+      { n: "Rose pink", h: "#D392A8" }, { n: "Powder blue", h: "#A9C4DA" },
+      { n: "Lavender", h: "#A99BC1" }, { n: "Raspberry", h: "#A63A63" },
+      { n: "Spruce green", h: "#3F6C63" }, { n: "Periwinkle", h: "#7D8FC7" },
+      { n: "Watermelon", h: "#D45B72" }, { n: "Denim blue", h: "#4E6E8E" },
+      { n: "Mauve", h: "#9B7C93" }, { n: "Cool aqua", h: "#7FB6BC" },
+    ],
+    neutrals: [
+      { n: "Soft navy", h: "#33475B" }, { n: "Cool grey", h: "#9AA3AB" },
+      { n: "Soft white", h: "#F2F0EC" }, { n: "Taupe grey", h: "#8A8279" },
+    ],
+    avoid: [
+      { n: "Orange", h: "#E1701A" }, { n: "Mustard", h: "#D6A21A" },
+      { n: "Black", h: "#0B0B0B" }, { n: "Camel", h: "#B48A5A" },
+    ],
+  },
+  "Light Summer": {
+    plain: "Cool and light. Pale, airy, blue-based color suits you.",
+    axes: ["Cool", "Light", "Soft"],
+    metals: "Silver, white gold",
+    search: ["light summer", "cool pastels", "cool tones", "light summer palette"],
+    neighbors: ["True Summer", "Light Spring"],
+    colors: [
+      { n: "Powder blue", h: "#BBD3E4" }, { n: "Soft pink", h: "#F0C8D2" },
+      { n: "Lavender", h: "#C7BCE0" }, { n: "Mint", h: "#BFDDD0" },
+      { n: "Periwinkle", h: "#9FB3DE" }, { n: "Rose", h: "#E6A2B4" },
+      { n: "Dusty aqua", h: "#A6CBCB" }, { n: "Orchid", h: "#C79BC4" },
+      { n: "Denim blue", h: "#7695B5" }, { n: "Cool watermelon", h: "#DE7F94" },
+    ],
+    neutrals: [
+      { n: "Light grey", h: "#CDD3D8" }, { n: "Soft navy", h: "#46617D" },
+      { n: "Cool ivory", h: "#F4F2EC" }, { n: "Rose taupe", h: "#B7A6A6" },
+    ],
+    avoid: [
+      { n: "Black", h: "#0B0B0B" }, { n: "Rust", h: "#9C3D1E" },
+      { n: "Olive", h: "#6B7A3A" }, { n: "Chocolate", h: "#4A2C17" },
+    ],
+  },
+  "Light Spring": {
+    plain: "Warm and light. Fresh, sunny pastels suit you.",
+    axes: ["Warm", "Light", "Clear"],
+    metals: "Light gold, rose gold",
+    search: ["light spring", "warm pastels", "warm tones", "light spring palette"],
+    neighbors: ["True Spring", "Light Summer"],
+    colors: [
+      { n: "Peach", h: "#FBC7A4" }, { n: "Coral", h: "#FF8D6E" },
+      { n: "Aqua", h: "#8FD8D2" }, { n: "Butter yellow", h: "#F7E08A" },
+      { n: "Salmon pink", h: "#F7A6A0" }, { n: "Mint green", h: "#A9E0C0" },
+      { n: "Apricot", h: "#F6B37E" }, { n: "Sky blue", h: "#8FC7E8" },
+      { n: "Light teal", h: "#6FC3C1" }, { n: "Warm periwinkle", h: "#9CB4E8" },
+    ],
+    neutrals: [
+      { n: "Warm ivory", h: "#F7EEDC" }, { n: "Light camel", h: "#D9B98C" },
+      { n: "Soft taupe", h: "#C4B29A" }, { n: "Warm grey", h: "#B9AFA2" },
+    ],
+    avoid: [
+      { n: "Black", h: "#0B0B0B" }, { n: "Burgundy", h: "#6E1B32" },
+      { n: "Charcoal", h: "#36454F" }, { n: "Deep plum", h: "#3D1C3E" },
+    ],
+  },
+  "True Spring": {
+    plain: "Warm and clear. Bright, sunny, fresh color suits you.",
+    axes: ["Warm", "Light to medium", "Clear"],
+    metals: "Yellow gold, copper",
+    search: ["warm spring", "true spring", "warm tones", "spring color palette"],
+    neighbors: ["Light Spring", "Bright Spring"],
+    colors: [
+      { n: "Coral", h: "#FF6F52" }, { n: "Golden yellow", h: "#F2C230" },
+      { n: "Grass green", h: "#6FBF4A" }, { n: "Turquoise", h: "#1FBFB8" },
+      { n: "Warm peach", h: "#FFB07C" }, { n: "Tomato red", h: "#E8482C" },
+      { n: "Apple green", h: "#9CCB3B" }, { n: "Warm pink", h: "#FF8FA3" },
+      { n: "Bright aqua", h: "#35C4D6" }, { n: "Marigold", h: "#F0A429" },
+    ],
+    neutrals: [
+      { n: "Camel", h: "#C89A5E" }, { n: "Ivory", h: "#F6EEDB" },
+      { n: "Golden brown", h: "#A9713D" }, { n: "Warm beige", h: "#D8C3A5" },
+    ],
+    avoid: [
+      { n: "Black", h: "#0B0B0B" }, { n: "Dusty mauve", h: "#9C8AA5" },
+      { n: "Burgundy", h: "#6E1B32" }, { n: "Grey", h: "#9AA3AB" },
+    ],
+  },
+  "Bright Spring": {
+    plain: "Warm and vivid. High-energy, saturated color suits you.",
+    axes: ["Warm", "Light to medium", "Vivid"],
+    metals: "Bright gold, polished copper",
+    search: ["bright spring", "clear spring", "bright warm colors", "spring color palette"],
+    neighbors: ["True Spring", "Bright Winter"],
+    colors: [
+      { n: "Hot coral", h: "#FF4F45" }, { n: "Bright turquoise", h: "#00C1D4" },
+      { n: "Lime green", h: "#A7D82C" }, { n: "Bright pink", h: "#FF5C8A" },
+      { n: "Golden yellow", h: "#FFC627" }, { n: "Emerald", h: "#00A878" },
+      { n: "True red", h: "#E8112D" }, { n: "Cobalt blue", h: "#2453C7" },
+      { n: "Bright peach", h: "#FF9A6C" }, { n: "Violet", h: "#7A4EC9" },
+    ],
+    neutrals: [
+      { n: "Ivory", h: "#FBF3E2" }, { n: "Warm grey", h: "#B0A79C" },
+      { n: "Golden tan", h: "#C99B62" }, { n: "Bright navy", h: "#2A3E7A" },
+    ],
+    avoid: [
+      { n: "Dusty rose", h: "#C39AA0" }, { n: "Sage", h: "#9EAA9B" },
+      { n: "Charcoal", h: "#36454F" }, { n: "Mushroom", h: "#B5A99A" },
+    ],
+  },
+};
+
+/* ---------------------------------------------------------------
+   Analysis
+--------------------------------------------------------------- */
+
+function analyze(skin, hair, eye) {
+  const skinHue = hueAngle(skin);
+  const hairChroma = Math.hypot(hair.a, hair.b);
+  const eyeChroma = Math.hypot(eye.a, eye.b);
+
+  let warmth = clamp((skinHue - 53) / 7, -1, 1);
+  if (hair.L > 15 && hairChroma > 4) {
+    const hw = clamp((hueAngle(hair) - 55) / 18, -1, 1);
+    warmth = 0.7 * warmth + 0.3 * hw;
+  }
+
+  const depthVal = 0.55 * skin.L + 0.45 * hair.L;
+  const depth = clamp((46 - depthVal) / 18, -1, 1);
+
+  const contrastVal = 0.6 * Math.abs(skin.L - hair.L) + 0.4 * Math.abs(skin.L - eye.L);
+  let contrast = clamp((contrastVal - 30) / 14, -1, 1);
+  contrast = clamp(contrast + clamp((eyeChroma - 12) / 25, -0.25, 0.25), -1, 1);
+
+  const warm = warmth > 0;
+  const scores = [
+    ["warmth", Math.abs(warmth)],
+    ["depth", Math.abs(depth)],
+    ["contrast", Math.abs(contrast) * 0.95],
+  ].sort((x, y) => y[1] - x[1]);
+
+  let season;
+  const dominant = scores[0][0];
+  if (dominant === "contrast") {
+    season = contrast > 0 ? (warm ? "Bright Spring" : "Bright Winter") : warm ? "Soft Autumn" : "Soft Summer";
+  } else if (dominant === "depth") {
+    season = depth > 0 ? (warm ? "Deep Autumn" : "Deep Winter") : warm ? "Light Spring" : "Light Summer";
+  } else {
+    season = warm
+      ? depth > 0.1 ? "True Autumn" : "True Spring"
+      : depth > 0.1 ? "True Winter" : "True Summer";
+  }
+
+  return { season, warmth, depth, contrast };
+}
+
+/* ---------------------------------------------------------------
+   UI pieces
+--------------------------------------------------------------- */
+
+const INK = "#16181C";
+const PAPER = "#EDEDEB";
+const GRAYCARD = "#BEBEBE";
+const RULE = "#C9C9C6";
+
+const MONO = "'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace";
+const SANS = "'Archivo', 'Helvetica Neue', Helvetica, Arial, sans-serif";
+
+function Eyebrow({ children, color = "#6B6E73" }) {
+  return (
+    <div style={{ fontFamily: MONO, fontSize: 11, letterSpacing: "0.16em", textTransform: "uppercase", color }}>
+      {children}
+    </div>
+  );
+}
+
+function AxisBar({ leftLabel, rightLabel, value }) {
+  const pct = ((value + 1) / 2) * 100;
+  return (
+    <div className="mb-4">
+      <div className="flex justify-between mb-1" style={{ fontFamily: MONO, fontSize: 11, letterSpacing: "0.08em", color: "#6B6E73" }}>
+        <span>{leftLabel}</span>
+        <span>{rightLabel}</span>
+      </div>
+      <div className="relative h-1" style={{ background: RULE }}>
+        <div
+          className="absolute"
+          style={{ left: `calc(${pct}% - 5px)`, top: -4, width: 10, height: 10, background: INK, borderRadius: 999 }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function Chip({ name, hex, onClick, active }) {
+  return (
+    <button
+      onClick={onClick}
+      className="text-left w-full"
+      style={{ background: "none", border: "none", padding: 0, cursor: onClick ? "pointer" : "default" }}
+    >
+      <div
+        style={{
+          background: hex,
+          height: 62,
+          outline: active ? `2px solid ${INK}` : "1px solid rgba(0,0,0,0.14)",
+          outlineOffset: active ? 2 : 0,
+        }}
+      />
+      <div style={{ fontFamily: SANS, fontSize: 12.5, marginTop: 6, color: INK, lineHeight: 1.2 }}>{name}</div>
+      <div style={{ fontFamily: MONO, fontSize: 10.5, color: "#75787D", letterSpacing: "0.04em" }}>{hex.toUpperCase()}</div>
+    </button>
+  );
+}
+
+/* ---------------------------------------------------------------
+   App
+--------------------------------------------------------------- */
+
+const STEPS = [
+  { key: "skin", label: "Tap your cheek", help: "Pick a flat, evenly lit patch of skin. Skip shine, blush, and shadow." },
+  { key: "hair", label: "Tap your hair", help: "Pick a mid-tone area, not the shiny highlight and not the dark edge." },
+  { key: "eye", label: "Tap the colored ring of your eye", help: "Aim for the iris, not the pupil or the white." },
+];
+
+function ColorAnalysis() {
+  const canvasRef = useRef(null);
+  const dataRef = useRef(null);
+  const fileRef = useRef(null);
+
+  const [photo, setPhoto] = useState(null);
+  const [marks, setMarks] = useState({});
+  const [samples, setSamples] = useState({});
+  const [step, setStep] = useState(0);
+  const [wbMode, setWbMode] = useState(false);
+  const [gains, setGains] = useState({ r: 1, g: 1, b: 1 });
+  const [drape, setDrape] = useState(null);
+  const [copied, setCopied] = useState(false);
+
+  const corrected = useCallback(
+    (rgb) => ({
+      r: clamp(rgb.r * gains.r, 0, 255),
+      g: clamp(rgb.g * gains.g, 0, 255),
+      b: clamp(rgb.b * gains.b, 0, 255),
+    }),
+    [gains]
+  );
+
+  const result = useMemo(() => {
+    if (!samples.skin || !samples.hair || !samples.eye) return null;
+    const lab = (k) => {
+      const c = corrected(samples[k]);
+      return srgbToLab(c.r, c.g, c.b);
+    };
+    return analyze(lab("skin"), lab("hair"), lab("eye"));
+  }, [samples, corrected]);
+
+  const season = result ? SEASONS[result.season] : null;
+
+  async function loadFile(file) {
+    if (!file) return;
+    let bmp;
+    try {
+      bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    } catch {
+      bmp = await new Promise((res, rej) => {
+        const img = new Image();
+        img.onload = () => res(img);
+        img.onerror = rej;
+        img.src = URL.createObjectURL(file);
+      });
+    }
+    const maxW = 900;
+    const w = Math.min(bmp.width, maxW);
+    const h = Math.round((bmp.height * w) / bmp.width);
+    const cv = document.createElement("canvas");
+    cv.width = w;
+    cv.height = h;
+    const ctx = cv.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0, w, h);
+    dataRef.current = ctx.getImageData(0, 0, w, h);
+    setPhoto({ src: cv.toDataURL("image/jpeg", 0.92), w, h });
+    setMarks({});
+    setSamples({});
+    setGains({ r: 1, g: 1, b: 1 });
+    setStep(0);
+    setWbMode(false);
+    setDrape(null);
+  }
+
+  function sampleAt(px, py) {
+    const d = dataRef.current;
+    if (!d) return null;
+    const R = 7;
+    const rs = [], gs = [], bs = [];
+    for (let y = py - R; y <= py + R; y++) {
+      for (let x = px - R; x <= px + R; x++) {
+        if (x < 0 || y < 0 || x >= d.width || y >= d.height) continue;
+        const i = (y * d.width + x) * 4;
+        rs.push(d.data[i]); gs.push(d.data[i + 1]); bs.push(d.data[i + 2]);
+      }
+    }
+    if (!rs.length) return null;
+    const med = (a) => { a.sort((x, y) => x - y); return a[Math.floor(a.length / 2)]; };
+    return { r: med(rs), g: med(gs), b: med(bs) };
+  }
+
+  function handleTap(e) {
+    const el = e.currentTarget;
+    const rect = el.getBoundingClientRect();
+    const px = Math.round(((e.clientX - rect.left) / rect.width) * photo.w);
+    const py = Math.round(((e.clientY - rect.top) / rect.height) * photo.h);
+    const rgb = sampleAt(px, py);
+    if (!rgb) return;
+
+    if (wbMode) {
+      const mean = (rgb.r + rgb.g + rgb.b) / 3;
+      if (mean < 25) return;
+      setGains({ r: mean / Math.max(rgb.r, 1), g: mean / Math.max(rgb.g, 1), b: mean / Math.max(rgb.b, 1) });
+      setWbMode(false);
+      return;
+    }
+
+    const key = STEPS[Math.min(step, 2)].key;
+    setSamples((s) => ({ ...s, [key]: rgb }));
+    setMarks((m) => ({ ...m, [key]: { x: (px / photo.w) * 100, y: (py / photo.h) * 100 } }));
+    setStep((s) => Math.min(s + 1, 3));
+    setDrape(null);
+  }
+
+  function copySearch() {
+    const text = season.search.join(", ");
+    navigator.clipboard?.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  }
+
+  const activeStep = STEPS[Math.min(step, 2)];
+
+  return (
+    <div style={{ background: PAPER, minHeight: "100%", color: INK, fontFamily: SANS }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap');
+        button:focus-visible { outline: 2px solid ${INK}; outline-offset: 2px; }
+      `}</style>
+
+      <div className="mx-auto px-5 py-8" style={{ maxWidth: 760 }}>
+        {/* Header */}
+        <header className="mb-8">
+          <Eyebrow>Personal color</Eyebrow>
+          <h1 style={{ fontSize: 40, lineHeight: 1.02, fontWeight: 700, letterSpacing: "-0.03em", margin: "10px 0 10px" }}>
+            Find your colors
+          </h1>
+          <p style={{ fontSize: 15.5, lineHeight: 1.5, color: "#4A4D52", maxWidth: 520 }}>
+            Upload a photo, tap three spots, and get a season plus the words to type into a shopping search.
+          </p>
+        </header>
+
+        {/* Upload */}
+        {!photo && (
+          <div style={{ border: `1px solid ${RULE}`, background: "#F7F7F5", padding: 24 }}>
+            <button
+              onClick={() => fileRef.current?.click()}
+              style={{
+                background: INK, color: "#fff", border: "none", padding: "14px 22px",
+                fontFamily: SANS, fontSize: 15, fontWeight: 500, cursor: "pointer", width: "100%",
+              }}
+            >
+              Choose a photo
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*"
+              onChange={(e) => loadFile(e.target.files?.[0])}
+              style={{ display: "none" }}
+            />
+            <ul style={{ marginTop: 20, paddingLeft: 0, listStyle: "none", fontSize: 14, lineHeight: 1.65, color: "#4A4D52" }}>
+              <li>Shoot in daylight, facing a window.</li>
+              <li>No filters, no sunglasses, no heavy makeup.</li>
+              <li>Pull your hair back so your face and hair both show.</li>
+              <li>A white or bare top beats a colored one.</li>
+            </ul>
+            <p style={{ marginTop: 16, fontFamily: MONO, fontSize: 11, color: "#75787D", letterSpacing: "0.04em" }}>
+              Your photo stays on your device. Nothing gets uploaded.
+            </p>
+          </div>
+        )}
+
+        {/* Photo + tapping */}
+        {photo && (
+          <div className="mb-8">
+            <div className="flex items-baseline justify-between mb-3">
+              <Eyebrow>{step >= 3 ? "Samples" : `Step ${step + 1} of 3`}</Eyebrow>
+              <button
+                onClick={() => { setPhoto(null); dataRef.current = null; }}
+                style={{ background: "none", border: "none", fontFamily: MONO, fontSize: 11, letterSpacing: "0.1em", textTransform: "uppercase", color: "#75787D", cursor: "pointer", padding: 0 }}
+              >
+                New photo
+              </button>
+            </div>
+
+            {step < 3 && (
+              <div className="mb-3">
+                <div style={{ fontSize: 20, fontWeight: 700, letterSpacing: "-0.01em" }}>
+                  {wbMode ? "Tap something white or grey" : activeStep.label}
+                </div>
+                <div style={{ fontSize: 14, color: "#4A4D52", marginTop: 3 }}>
+                  {wbMode ? "A white shirt, a wall, or the white of your eye." : activeStep.help}
+                </div>
+              </div>
+            )}
+
+            <div className="relative" style={{ lineHeight: 0, border: `1px solid ${RULE}` }}>
+              <img
+                src={photo.src}
+                alt="Your uploaded photo"
+                onPointerDown={handleTap}
+                style={{ width: "100%", display: "block", cursor: "crosshair", touchAction: "manipulation" }}
+              />
+              {Object.entries(marks).map(([k, m]) => (
+                <span
+                  key={k}
+                  style={{
+                    position: "absolute", left: `${m.x}%`, top: `${m.y}%`, width: 16, height: 16,
+                    marginLeft: -8, marginTop: -8, borderRadius: 999,
+                    border: "2px solid #fff", boxShadow: "0 0 0 1.5px rgba(0,0,0,0.6)",
+                    background: toHex(corrected(samples[k] || { r: 0, g: 0, b: 0 })),
+                    pointerEvents: "none",
+                  }}
+                />
+              ))}
+            </div>
+
+            {/* sampled chips */}
+            <div className="grid grid-cols-3 gap-3 mt-4">
+              {STEPS.map((s, i) => {
+                const has = samples[s.key];
+                return (
+                  <button
+                    key={s.key}
+                    onClick={() => { if (has) { setStep(i); setWbMode(false); } }}
+                    style={{ background: "none", border: "none", padding: 0, textAlign: "left", cursor: has ? "pointer" : "default" }}
+                  >
+                    <div
+                      style={{
+                        height: 40,
+                        background: has ? toHex(corrected(has)) : "#DEDEDB",
+                        border: `1px solid ${RULE}`,
+                        outline: step === i && step < 3 && !wbMode ? `2px solid ${INK}` : "none",
+                        outlineOffset: 2,
+                      }}
+                    />
+                    <div style={{ fontFamily: MONO, fontSize: 10.5, letterSpacing: "0.1em", textTransform: "uppercase", color: "#75787D", marginTop: 6 }}>
+                      {s.key} {has ? "· redo" : ""}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              onClick={() => setWbMode((v) => !v)}
+              style={{
+                marginTop: 14, background: "none", border: `1px solid ${RULE}`, padding: "9px 14px",
+                fontFamily: SANS, fontSize: 13, color: "#4A4D52", cursor: "pointer",
+              }}
+            >
+              {wbMode ? "Cancel lighting fix" : "Photo looks too warm or too blue? Fix the lighting"}
+            </button>
+          </div>
+        )}
+
+        {/* Result */}
+        {result && season && (
+          <div style={{ borderTop: `2px solid ${INK}`, paddingTop: 26 }}>
+            <Eyebrow>Your season</Eyebrow>
+            <h2 style={{ fontSize: 46, fontWeight: 700, letterSpacing: "-0.035em", lineHeight: 1, margin: "8px 0 10px" }}>
+              {result.season}
+            </h2>
+            <p style={{ fontSize: 16, color: "#3A3D42", maxWidth: 520, lineHeight: 1.5 }}>{season.plain}</p>
+
+            <div className="flex flex-wrap gap-2 mt-4 mb-8">
+              {season.axes.map((a) => (
+                <span key={a} style={{ fontFamily: MONO, fontSize: 11, letterSpacing: "0.08em", textTransform: "uppercase", border: `1px solid ${RULE}`, padding: "5px 9px", color: "#4A4D52" }}>
+                  {a}
+                </span>
+              ))}
+            </div>
+
+            {/* Search terms */}
+            <div style={{ background: INK, color: "#fff", padding: "20px 20px 22px" }}>
+              <Eyebrow color="#9AA0A8">Search these words</Eyebrow>
+              <div className="flex flex-wrap gap-2 mt-3">
+                {season.search.map((t) => (
+                  <span key={t} style={{ fontFamily: SANS, fontSize: 14, background: "#2C3036", padding: "7px 11px" }}>
+                    {t}
+                  </span>
+                ))}
+              </div>
+              <button
+                onClick={copySearch}
+                style={{ marginTop: 14, background: "none", border: "1px solid #4A4F57", color: "#fff", padding: "8px 13px", fontFamily: SANS, fontSize: 13, cursor: "pointer" }}
+              >
+                {copied ? "Copied" : "Copy all"}
+              </button>
+            </div>
+
+            {/* Palette on a grey card */}
+            <div style={{ background: GRAYCARD, padding: "22px 20px 24px", marginTop: 26 }}>
+              <Eyebrow color="#454749">Wear these</Eyebrow>
+              <p style={{ fontSize: 13.5, color: "#3B3D3F", margin: "6px 0 16px", maxWidth: 460 }}>
+                Tap any color to drape it behind your photo.
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                {season.colors.map((c) => (
+                  <Chip key={c.h} name={c.n} hex={c.h} active={drape === c.h} onClick={() => setDrape(drape === c.h ? null : c.h)} />
+                ))}
+              </div>
+
+              <div style={{ height: 1, background: "rgba(0,0,0,0.18)", margin: "24px 0 20px" }} />
+
+              <Eyebrow color="#454749">Your best neutrals</Eyebrow>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">
+                {season.neutrals.map((c) => (
+                  <Chip key={c.h} name={c.n} hex={c.h} active={drape === c.h} onClick={() => setDrape(drape === c.h ? null : c.h)} />
+                ))}
+              </div>
+            </div>
+
+            {/* Drape */}
+            {photo && (
+              <div className="mt-6">
+                <Eyebrow>Drape test</Eyebrow>
+                <div
+                  style={{
+                    marginTop: 10,
+                    background: drape || "#DEDEDB",
+                    padding: "28px 20px",
+                    display: "flex",
+                    justifyContent: "center",
+                    transition: "background 220ms ease",
+                  }}
+                >
+                  <img
+                    src={photo.src}
+                    alt="Your photo against the selected color"
+                    style={{ width: "58%", maxWidth: 280, display: "block" }}
+                  />
+                </div>
+                <p style={{ fontSize: 13.5, color: "#4A4D52", marginTop: 10, maxWidth: 500 }}>
+                  {drape
+                    ? "A color that works makes your skin look even and your eyes look brighter. A color that fights you pulls shadows under your eyes and around your mouth."
+                    : "Pick a color above to see it behind your face."}
+                </p>
+              </div>
+            )}
+
+            {/* Skip + metals + neighbor */}
+            <div className="mt-8" style={{ borderTop: `1px solid ${RULE}`, paddingTop: 22 }}>
+              <Eyebrow>Skip these</Eyebrow>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">
+                {season.avoid.map((c) => (
+                  <div key={c.h}>
+                    <div style={{ background: c.h, height: 44, border: "1px solid rgba(0,0,0,0.14)", opacity: 0.85 }} />
+                    <div style={{ fontSize: 12.5, marginTop: 6 }}>{c.n}</div>
+                  </div>
+                ))}
+              </div>
+              <p style={{ fontSize: 13.5, color: "#4A4D52", marginTop: 12, maxWidth: 520 }}>
+                These are not banned. Keep them away from your face and wear them as trousers, skirts, or shoes.
+              </p>
+            </div>
+
+            <div className="mt-7 grid gap-5 sm:grid-cols-2">
+              <div>
+                <Eyebrow>Jewelry</Eyebrow>
+                <p style={{ fontSize: 15, marginTop: 6 }}>{season.metals}</p>
+              </div>
+              <div>
+                <Eyebrow>If this feels wrong</Eyebrow>
+                <p style={{ fontSize: 15, marginTop: 6 }}>
+                  Try {season.neighbors[0]} or {season.neighbors[1]}. Photos taken in odd light push the result one step over.
+                </p>
+              </div>
+            </div>
+
+            {/* Axes */}
+            <div className="mt-8" style={{ borderTop: `1px solid ${RULE}`, paddingTop: 22 }}>
+              <Eyebrow>Where you landed</Eyebrow>
+              <div className="mt-4">
+                <AxisBar leftLabel="Cool" rightLabel="Warm" value={result.warmth} />
+                <AxisBar leftLabel="Light" rightLabel="Deep" value={result.depth} />
+                <AxisBar leftLabel="Muted" rightLabel="Vivid" value={result.contrast} />
+              </div>
+              <p style={{ fontSize: 13, color: "#75787D", lineHeight: 1.55, marginTop: 8 }}>
+                This reads the color of your skin, hair, and eyes in the photo and compares them. Lighting changes the
+                answer, so try a second photo in different light. Treat the result as a starting point for shopping, not
+                a rule.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<ColorAnalysis />);
+</script>
+</body>
+</html>
